@@ -75,3 +75,12 @@ def wave_envelope(path, from_s: float, dur_s: float, bins: int = 400) -> list[fl
     peaks = [max((abs(x) for x in samples[i * step:(i + 1) * step]), default=0) for i in range(bins)]
     top = max(peaks) or 1
     return [p / top for p in peaks]
+
+
+def split_phrases(silences: list[tuple[float, float]], duration: float, n: int) -> list[tuple[float, float]]:
+    """Cut one voice-over take into n phrases at its n-1 longest silences (cut in each gap's middle)."""
+    if len(silences) < n - 1:
+        raise ValueError(f"need {n - 1} pauses to split into {n} phrases, found {len(silences)}")
+    gaps = sorted(sorted(silences, key=lambda s: s[1] - s[0], reverse=True)[: n - 1])
+    cuts = [0.0] + [(a + b) / 2 for a, b in gaps] + [duration]
+    return list(zip(cuts[:-1], cuts[1:]))

@@ -20,7 +20,7 @@ REPO = HERE.parents[3]
 sys.path.insert(0, str(REPO / "pipeline"))
 from PIL import Image  # noqa: E402
 
-from shpipe.shorts import locate_frame, shot_ranges, validate_short  # noqa: E402
+from shpipe.shorts import locate_frame, shot_ranges, split_phrases, validate_short  # noqa: E402
 from shpipe.shorts_render import render_frame  # noqa: E402
 
 SHORT = json.loads((HERE / "short.json").read_text())
@@ -50,27 +50,61 @@ def frame_image(i):
     return render_frame(plate, shot, t, tracks_for(shot["plate"]), lf, base_dir=EP)
 
 
+def vo_segments(vo: dict):
+    """Split the voice-over take into one phrase per line, at its longest pauses."""
+    import re
+    path = EP / vo["file"]
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
+                          "silencedetect=noise=-35dB:d=0.25", "-f", "null", "-"], capture_output=True, text=True).stderr
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", out)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", out)]
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                str(path)], capture_output=True, text=True).stdout)
+    return split_phrases(list(zip(starts, ends)), dur, len(vo["lines"]))
+
+
 def audio_filter(music: Path | None, total_s: float):
     starts = {sid: a / SHORT["fps"] for sid, a, _ in shot_ranges(SHORT)}
-    inputs, parts = [], []
-    for k, cue in enumerate(SHORT["audio"]["cues"]):
+    inputs, parts, fx, k = [], [], [], 0
+    for cue in SHORT["audio"]["cues"]:
+        k += 1
         inputs += ["-i", str(EP / cue["file"])]
         delay = int((starts[cue["shot"]] + cue["at_s"]) * 1000)
-        parts.append(f"[{k + 1}:a]atrim={cue['from_s']}:{cue['from_s'] + cue['dur_s']},asetpts=PTS-STARTPTS,"
+        parts.append(f"[{k}:a]atrim={cue['from_s']}:{cue['from_s'] + cue['dur_s']},asetpts=PTS-STARTPTS,"
                      f"afade=t=out:st={cue['dur_s'] - 0.4}:d=0.4,aresample=48000,aformat=channel_layouts=stereo,"
                      f"volume={cue.get('gain_db', 0)}dB,adelay={delay}|{delay}[c{k}]")
-    labels = [f"[c{k}]" for k in range(len(SHORT["audio"]["cues"]))]
+        fx.append(f"[c{k}]")
+    parts.append(f"{''.join(fx)}amix=inputs={len(fx)}:normalize=0[fx]")
+    vo = SHORT["audio"].get("vo")
+    has_vo = bool(vo and vo.get("file") and (EP / vo["file"]).is_file())
+    bed = "[fx]"
+    if has_vo:
+        k += 1
+        inputs += ["-i", str(EP / vo["file"])]
+        segs = vo_segments(vo)
+        n = len(segs)
+        parts.append(f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vo.get('gain_db', 0)}dB,"
+                     f"asplit={n}" + "".join(f"[v{i}]" for i in range(n)))
+        for i, ((a, b), line) in enumerate(zip(segs, vo["lines"])):
+            d = int((starts[line["shot"]] + line["at_s"]) * 1000)
+            parts.append(f"[v{i}]atrim={a:.3f}:{b:.3f},asetpts=PTS-STARTPTS,adelay={d}|{d}[l{i}]")
+        parts.append("".join(f"[l{i}]" for i in range(n)) + f"amix=inputs={n}:normalize=0,asplit=3[vo][vokey][vokey2]")
+        # the real recording dips under the voice, then comes back
+        parts.append("[fx][vokey]sidechaincompress=threshold=0.02:ratio=6:attack=15:release=350[fxd]")
+        parts.append("[fxd][vo]amix=inputs=2:normalize=0[bed]")
+        bed = "[bed]"
     if music:
-        k = len(SHORT["audio"]["cues"]) + 1
+        k += 1
         inputs += ["-i", str(music)]
-        # music ducks under the real recording (sidechain) so the Bloop stays audible
         parts.append(f"[{k}:a]atrim=0:{total_s},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                      f"afade=t=out:st={total_s - 1.5}:d=1.5,volume=-8dB[m]")
-        parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0,asplit[fx][key]")
+        parts.append(f"{bed}asplit[b1][key]")
         parts.append("[m][key]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md]")
-        parts.append("[fx][md]amix=inputs=2:normalize=0[pre]")
+        parts.append("[b1][md]amix=inputs=2:normalize=0[pre]")
     else:
-        parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0[pre]")
+        parts.append(f"{bed}anull[pre]")
+    if has_vo:
+        parts.append("[vokey2]anullsink")
     parts.append(f"[pre]apad,atrim=0:{total_s},loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
     return inputs, ";".join(parts)
 
@@ -80,6 +114,7 @@ def main():
     ap.add_argument("--stills", default="")
     ap.add_argument("--music", type=Path)
     ap.add_argument("--out", type=Path, default=RENDER / "EP001_S01_short.mp4")
+    ap.add_argument("--audio-only", action="store_true", help="re-mux audio onto the last video render")
     a = ap.parse_args()
     ledger = json.loads((EP / "research" / "claim_ledger.json").read_text())
     problems = validate_short(SHORT, ledger)
@@ -95,6 +130,8 @@ def main():
         return
     W, H, fps = SHORT["width"], SHORT["height"], SHORT["fps"]
     video = RENDER / "EP001_S01_video.partial.mp4"
+    if a.audio_only and video.is_file():
+        return mux(video, a, total / fps)
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
                             "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
                             "-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709",
@@ -106,16 +143,16 @@ def main():
     enc.stdin.close()
     if enc.wait() != 0:
         sys.exit("video encode failed")
-    inputs, graph = audio_filter(a.music, total / fps)
+    mux(video, a, total / fps)
+
+
+def mux(video, a, total_s):
+    inputs, graph = audio_filter(a.music, total_s)
     tmp = a.out.with_suffix(".partial.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), *inputs, "-filter_complex", graph,
                     "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
                     "-shortest", str(tmp)], check=True)
     tmp.replace(a.out)
-    try:
-        video.unlink(missing_ok=True)
-    except PermissionError:  # some sandboxes forbid deletes; the leftover is gitignored
-        pass
     print("SHORT_DONE", a.out)
 
 

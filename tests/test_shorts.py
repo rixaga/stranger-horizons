@@ -85,3 +85,16 @@ def test_render_frame_size_and_hidden_elements(tmp_path):
     assert before.size == (1080, 1920) and before.tobytes() == plate.tobytes()
     after = render_frame(plate, shot, 1.6, tracks={}, frame=48, fonts=None)
     assert after.tobytes() != plate.tobytes()
+
+
+def test_split_phrases_cuts_at_the_longest_silences():
+    from shpipe.shorts import split_phrases
+    silences = [(1.0, 1.2), (2.0, 2.9), (4.0, 4.1), (5.0, 5.8)]   # (start, end) in seconds
+    segs = split_phrases(silences, duration=7.0, n=3)
+    assert segs == [(0.0, pytest.approx(2.45)), (pytest.approx(2.45), pytest.approx(5.4)), (pytest.approx(5.4), 7.0)]
+
+
+def test_split_phrases_needs_enough_silences():
+    from shpipe.shorts import split_phrases
+    with pytest.raises(ValueError):
+        split_phrases([(1.0, 1.5)], duration=3.0, n=3)
