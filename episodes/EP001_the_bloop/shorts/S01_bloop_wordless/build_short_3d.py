@@ -180,7 +180,7 @@ def plate_megalodon(sc, n):
     side = fwd.cross(UP).normalized()
     mid = nose - fwd * 6.0
     rov.animation_data_clear()
-    rov.location = nose - fwd * 3.5 + side * 4.0 - UP * 7.5
+    rov.location = nose + fwd * 1.0 + side * 4.0 - UP * 7.5  # later in the shark's path: stays in frame longer
     to_head = nose - rov.location
     rov.rotation_euler = (0, 0, math.atan2(-to_head.x, to_head.y))
     cam = camera(sc, mid + side * 19.0 + fwd * 2.0 - UP * 3.0, mid - fwd * 1.0 - UP * 2.2, lens=28)
@@ -231,16 +231,57 @@ def plate_iceberg(sc, n):
         ob.rotation_euler.y = math.radians(rot)
         ob.keyframe_insert("location", frame=crack_f + 55)
         ob.keyframe_insert("rotation_euler", frame=crack_f + 55)
-    glow = mesh_obj(sc, "SH_Crack", "primitive_plane_add", size=1, location=(0.1, -5.2, 3.5))
+    # crack: a bright jagged seam on the front face, flashing as the slabs part
+    glow = mesh_obj(sc, "SH_Crack", "primitive_plane_add", size=1, location=(0.0, -4.95, 2.4))
     glow.rotation_euler = (math.radians(90), 0, 0)
-    glow.data.materials.append(flat_material("SH_CrackGlow", (1.0, 0.95, 0.75), 3.0, alpha=0.9))
-    for f, s in ((crack_f - 8, 0.0), (crack_f, 1.0), (crack_f + 30, 0.0)):
-        glow.scale = (0.5 * s, 7 * max(s, 0.01), 1)
+    glow.scale = (0.7, 9.5, 1)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    glow.modifiers.new("sub", "SUBSURF").levels = 0
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(glow.data)
+    bmesh.ops.subdivide_edges(bm, edges=[e for e in bm.edges if abs(e.verts[0].co.z - e.verts[1].co.z) > 1],
+                              cuts=14)
+    rng = __import__("random").Random(4)
+    for v in bm.verts:
+        v.co.x += rng.uniform(-0.35, 0.35)
+    bm.to_mesh(glow.data)
+    bm.free()
+    glow.data.materials.append(flat_material("SH_CrackGlow", (1.0, 0.97, 0.82), 6.0))
+    for f, s_ in ((crack_f - 6, 0.0), (crack_f, 1.0), (crack_f + 12, 1.4), (crack_f + 40, 0.0)):
+        glow.scale = (max(s_, 0.001), 1, 1)
         glow.keyframe_insert("scale", frame=f)
+    # splash: white droplets thrown up where the slab drops, then falling back
+    drop = flat_material("SH_Splash", (0.95, 0.99, 1.0), 1.3)
+    for i in range(36):
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rng.uniform(0.15, 0.45))
+        d = bpy.context.active_object
+        d.name = f"SH_Splash_{i}"
+        d.data.materials.append(drop)
+        x0 = rng.uniform(-1.0, 9.0)
+        p0 = Vector((x0, rng.uniform(-4.8, -3.6), 0.1))
+        vel = Vector((rng.uniform(-2.5, 2.5), rng.uniform(-2.5, 0.5), rng.uniform(5.0, 10.0)))
+        t0 = crack_f + 18 + rng.randint(0, 10)
+        for k in range(0, 46, 3):
+            tt = k / FPS
+            pos = p0 + vel * tt + Vector((0, 0, -4.9 * tt * tt))
+            d.location = pos
+            d.hide_render = pos.z < 0 and k > 0
+            d.keyframe_insert("location", frame=t0 + k)
+            d.keyframe_insert("hide_render", frame=t0 + k)
+        d.hide_render = True
+        d.keyframe_insert("hide_render", frame=t0 - 1)
     rings(sc, (0.2, 0, 0.05), (0, 0, 1), n=4, start=crack_f, every=14, life=90, r1=60, color=(0.85, 0.97, 1.0))
     cam = camera(sc, (0, -40, 1.6), (0, 0, 2.6), lens=30)
     key_cam(cam, 1, (0, -40, 2.2), (0, 0, 4.6))
     key_cam(cam, n, (-2.5, -34, 1.8), (0.5, 0, 4.2))
+    # short camera shake as the berg splits
+    for k in range(0, 24, 2):
+        amp = 0.25 * (1 - k / 24)
+        cam.delta_location = (rng.uniform(-amp, amp), 0, rng.uniform(-amp, amp)) if k else (0, 0, 0)
+        cam.keyframe_insert("delta_location", frame=crack_f + k)
+    cam.delta_location = (0, 0, 0)
+    cam.keyframe_insert("delta_location", frame=crack_f + 26)
     crack_pt = bpy.data.objects.new("SH_CrackPoint", None)
     crack_pt.location = (0, -5, 4.0)
     sc.collection.objects.link(crack_pt)

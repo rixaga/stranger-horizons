@@ -37,7 +37,7 @@
       {"type": "card", "num": 2, "text": "WHAT MADE IT?", "in_s": 0.2},
       {"type": "pill", "text": "THEORY: A GIANT SHARK?", "y": 318, "color": "red", "claims": ["C48"], "in_s": 0.6},
       {"type": "callout", "track": "shark", "box": [60, 1180], "title": "MEGALODON", "sub": "gone from the fossil record ~2.6 million yrs ago", "claims": ["C49"], "in_s": 2.6},
-      {"type": "callout", "track": "rov", "box": [560, 1430], "title": "ROV · 2.8 m", "design": true, "in_s": 3.4, "out_s": 6.4},
+      {"type": "callout", "track": "rov", "box": [560, 1430], "title": "ROV · 2.8 m", "design": true, "in_s": 4.8, "out_s": 8.3},
       {"type": "stamp", "text": "NO EVIDENCE", "claims": ["C49"], "in_s": 6.0},
       {"type": "tag", "text": "IMAGINED — NOT EVIDENCE"}
     ]},
